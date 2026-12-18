@@ -14,6 +14,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -528,6 +529,10 @@ public final class Daemon {
         MotionEvent up = null;
         try {
             if (!uiAutomation.injectInputEvent(down, true)) {
+                // Fallback for permissioncontroller / protected overlays where UiAutomation injection is rejected.
+                if (fallbackShellInputTap(x, y)) {
+                    return;
+                }
                 throw new RuntimeException("injectInputEvent ACTION_DOWN failed");
             }
             long upTime = SystemClock.uptimeMillis();
@@ -544,6 +549,22 @@ public final class Daemon {
             if (up != null) {
                 up.recycle();
             }
+        }
+    }
+
+    private boolean fallbackShellInputTap(int x, int y) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{
+                    "input", "tap", String.valueOf(x), String.valueOf(y)
+            });
+            boolean finished = p.waitFor(2, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                return false;
+            }
+            return p.exitValue() == 0;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -1005,6 +1026,67 @@ public final class Daemon {
             }
         }
 
+        // Fallback for apps/screens where getRootInActiveWindow() returns null or empty.
+        if (nodes.isEmpty()) {
+            List<AccessibilityWindowInfo> windows = null;
+            try {
+                windows = uiAutomation.getWindows();
+            } catch (Throwable ignored) {
+            }
+            if (windows != null && !windows.isEmpty()) {
+                try {
+                    AccessibilityWindowInfo bestWin = null;
+                    int bestScore = -1;
+                    for (AccessibilityWindowInfo win : windows) {
+                        if (win == null) {
+                            continue;
+                        }
+                        int winType = win.getType();
+                        if (winType != AccessibilityWindowInfo.TYPE_APPLICATION
+                                && winType != AccessibilityWindowInfo.TYPE_SYSTEM) {
+                            continue;
+                        }
+                        int score = (win.isFocused() ? 100 : 0)
+                                + (win.isActive() ? 50 : 0)
+                                + (winType == AccessibilityWindowInfo.TYPE_APPLICATION ? 20 : 0);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestWin = win;
+                        }
+                    }
+                    // Try best window first, then any remaining app/system window with a root.
+                    if (bestWin != null) {
+                        pkg = collectFromWindow(bestWin, nodes, pkg);
+                    }
+                    if (nodes.isEmpty()) {
+                        for (AccessibilityWindowInfo win : windows) {
+                            if (win == null || win == bestWin) {
+                                continue;
+                            }
+                            int winType = win.getType();
+                            if (winType != AccessibilityWindowInfo.TYPE_APPLICATION
+                                    && winType != AccessibilityWindowInfo.TYPE_SYSTEM) {
+                                continue;
+                            }
+                            pkg = collectFromWindow(win, nodes, pkg);
+                            if (!nodes.isEmpty()) {
+                                break;
+                            }
+                        }
+                    }
+                } finally {
+                    for (AccessibilityWindowInfo win : windows) {
+                        if (win != null) {
+                            try {
+                                win.recycle();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         StringBuilder sb = new StringBuilder(Math.max(256, nodes.size() * 96));
         sb.append("{\"seq\":").append(seq)
                 .append(",\"ts\":").append(ts)
@@ -1039,6 +1121,30 @@ public final class Daemon {
 
         String json = sb.toString();
         return new Snapshot(seq, ts, pkg, nodes, json, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String collectFromWindow(AccessibilityWindowInfo win, List<NodeEntry> nodes, String currentPkg) {
+        AccessibilityNodeInfo winRoot = null;
+        try {
+            winRoot = win.getRoot();
+            if (winRoot == null) {
+                return currentPkg;
+            }
+            CharSequence pkgCs = winRoot.getPackageName();
+            if (pkgCs != null && pkgCs.length() > 0) {
+                currentPkg = pkgCs.toString();
+            }
+            collectNodes(winRoot, nodes, new Rect());
+        } catch (Throwable ignored) {
+        } finally {
+            if (winRoot != null) {
+                try {
+                    winRoot.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return currentPkg;
     }
 
     private void collectNodes(AccessibilityNodeInfo node, List<NodeEntry> out, Rect rect) {
