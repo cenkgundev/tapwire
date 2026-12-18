@@ -565,33 +565,53 @@ public final class Daemon {
             down.recycle();
         }
 
-        for (int i = 1; i < steps; i++) {
-            SystemClock.sleep(stepDelay);
-            float t = (float) i / (float) steps;
-            float cx = x1 + (x2 - x1) * t;
-            float cy = y1 + (y2 - y1) * t;
-            long eventTime = SystemClock.uptimeMillis();
-            MotionEvent move = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, cx, cy, 0);
-            move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            try {
-                if (!uiAutomation.injectInputEvent(move, true)) {
-                    throw new RuntimeException("injectInputEvent swipe ACTION_MOVE failed");
-                }
-            } finally {
-                move.recycle();
-            }
-        }
-
-        SystemClock.sleep(stepDelay);
-        long upTime = SystemClock.uptimeMillis();
-        MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x2, y2, 0);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        boolean gestureFinished = false;
+        float lastX = x1;
+        float lastY = y1;
         try {
-            if (!uiAutomation.injectInputEvent(up, true)) {
-                throw new RuntimeException("injectInputEvent swipe ACTION_UP failed");
+            for (int i = 1; i < steps; i++) {
+                SystemClock.sleep(stepDelay);
+                float t = (float) i / (float) steps;
+                float cx = x1 + (x2 - x1) * t;
+                float cy = y1 + (y2 - y1) * t;
+                lastX = cx;
+                lastY = cy;
+                long eventTime = SystemClock.uptimeMillis();
+                MotionEvent move = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, cx, cy, 0);
+                move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try {
+                    if (!uiAutomation.injectInputEvent(move, true)) {
+                        throw new RuntimeException("injectInputEvent swipe ACTION_MOVE failed");
+                    }
+                } finally {
+                    move.recycle();
+                }
+            }
+
+            SystemClock.sleep(stepDelay);
+            long upTime = SystemClock.uptimeMillis();
+            MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x2, y2, 0);
+            up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try {
+                if (!uiAutomation.injectInputEvent(up, true)) {
+                    throw new RuntimeException("injectInputEvent swipe ACTION_UP failed");
+                }
+                gestureFinished = true;
+            } finally {
+                up.recycle();
             }
         } finally {
-            up.recycle();
+            if (!gestureFinished) {
+                long cancelTime = Math.max(downTime, SystemClock.uptimeMillis());
+                MotionEvent cancel = MotionEvent.obtain(downTime, cancelTime, MotionEvent.ACTION_CANCEL, lastX, lastY, 0);
+                cancel.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try {
+                    uiAutomation.injectInputEvent(cancel, true);
+                } catch (Throwable ignored) {
+                } finally {
+                    cancel.recycle();
+                }
+            }
         }
     }
 
