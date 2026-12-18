@@ -51,6 +51,7 @@ public final class Daemon {
     private static final int DEFAULT_PORT = 29180;
     private static final int MAX_FRAME_LEN = 64 * 1024 * 1024;
     private static final long DEBOUNCE_MS = 16L;
+    private static final long MAX_DEBOUNCE_DELAY_MS = 64L;
 
     // Request message types
     private static final byte MSG_PING = 0x01;
@@ -90,6 +91,7 @@ public final class Daemon {
     private ScheduledExecutorService debounceExec;
     private ExecutorService workerExec;
     private ScheduledFuture<?> pendingDebounce;
+    private long firstPendingEventMs;
     private volatile Snapshot latestSnapshot;
     private FrameStreamer frameStreamer;
 
@@ -169,7 +171,10 @@ public final class Daemon {
                 System.err.println("Accept error: " + e.getMessage());
                 continue;
             }
-            handleClient(socket);
+            final Socket clientSocket = socket;
+            Thread clientThread = new Thread(() -> handleClient(clientSocket), "tapwire-client");
+            clientThread.setDaemon(true);
+            clientThread.start();
         }
     }
 
@@ -250,19 +255,31 @@ public final class Daemon {
 
     private void scheduleSnapshotPush() {
         synchronized (debounceLock) {
-            if (pendingDebounce != null && !pendingDebounce.isDone()) {
-                pendingDebounce.cancel(false);
-            }
             if (!running.get()) {
                 return;
             }
+            long now = SystemClock.uptimeMillis();
+            if (pendingDebounce != null && !pendingDebounce.isDone()) {
+                if (now - firstPendingEventMs >= MAX_DEBOUNCE_DELAY_MS) {
+                    // Already waited too long under continuous events; let the pending push fire.
+                    return;
+                }
+                pendingDebounce.cancel(false);
+            } else {
+                firstPendingEventMs = now;
+            }
+            long remainingMax = Math.max(0L, MAX_DEBOUNCE_DELAY_MS - (now - firstPendingEventMs));
+            long delay = Math.min(DEBOUNCE_MS, remainingMax);
             pendingDebounce = debounceExec.schedule(() -> {
+                synchronized (debounceLock) {
+                    firstPendingEventMs = 0L;
+                }
                 try {
                     updateSnapshot(true);
                 } catch (Throwable t) {
                     System.err.println("Snapshot push error: " + t.getMessage());
                 }
-            }, DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+            }, delay, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -541,7 +558,9 @@ public final class Daemon {
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0);
         down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
-            uiAutomation.injectInputEvent(down, true);
+            if (!uiAutomation.injectInputEvent(down, true)) {
+                throw new RuntimeException("injectInputEvent swipe ACTION_DOWN failed");
+            }
         } finally {
             down.recycle();
         }
@@ -555,7 +574,9 @@ public final class Daemon {
             MotionEvent move = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, cx, cy, 0);
             move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
             try {
-                uiAutomation.injectInputEvent(move, true);
+                if (!uiAutomation.injectInputEvent(move, true)) {
+                    throw new RuntimeException("injectInputEvent swipe ACTION_MOVE failed");
+                }
             } finally {
                 move.recycle();
             }
@@ -566,7 +587,9 @@ public final class Daemon {
         MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x2, y2, 0);
         up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
-            uiAutomation.injectInputEvent(up, true);
+            if (!uiAutomation.injectInputEvent(up, true)) {
+                throw new RuntimeException("injectInputEvent swipe ACTION_UP failed");
+            }
         } finally {
             up.recycle();
         }
@@ -1078,7 +1101,7 @@ public final class Daemon {
             if (matchRank == 0) {
                 continue;
             }
-            int score = matchRank * 10 + (n.visible ? 4 : 0) + (n.clickable ? 2 : 0);
+            int score = matchRank * 10 + (n.visible ? 100 : 0) + (n.clickable ? 2 : 0);
             if (score > bestScore) {
                 bestScore = score;
                 best = n;

@@ -127,7 +127,7 @@ func (d *Daemon) Run() error {
 
 	if pushed {
 		// Kill any existing daemon so the newly pushed jar takes effect.
-		_, _ = d.adb("shell", "pkill -f dev.tapwire.Daemon 2>/dev/null || true")
+		_, _ = d.adb("shell", "pkill -f '[d]ev.tapwire.Daemon' 2>/dev/null || true")
 		time.Sleep(150 * time.Millisecond)
 	}
 
@@ -149,6 +149,7 @@ func (d *Daemon) Run() error {
 	if err != nil {
 		return fmt.Errorf("listen unix %s: %w", d.sockPath, err)
 	}
+	_ = os.Chmod(d.sockPath, 0600)
 	d.listener = ln
 	defer func() {
 		_ = ln.Close()
@@ -677,6 +678,7 @@ func (d *Daemon) dispatchRPC(req *RPCRequest) (RPCResponse, bool) {
 			return RPCResponse{OK: false, Error: err.Error()}, false
 		}
 		d.streamActive.Store(false)
+		d.frames.Clear()
 		return RPCResponse{OK: true, Data: json.RawMessage(`{"streaming":false}`)}, false
 
 	case "frame":
@@ -709,6 +711,7 @@ func (d *Daemon) dispatchRPC(req *RPCRequest) (RPCResponse, bool) {
 }
 
 func (d *Daemon) stopStreamBestEffort() {
+	d.frames.Clear()
 	if !d.streamActive.Swap(false) {
 		return
 	}
@@ -778,7 +781,7 @@ func Down(serial string) error {
 	_ = os.Remove(SocketPath(serial))
 
 	// Kill on-device daemon.
-	killCmd := exec.Command("adb", "-s", serial, "shell", "pkill -f dev.tapwire.Daemon 2>/dev/null || true")
+	killCmd := exec.Command("adb", "-s", serial, "shell", "pkill -f '[d]ev.tapwire.Daemon' 2>/dev/null || true")
 	_ = killCmd.Run()
 
 	// Remove any adb forward targeting tcp:29180 for this serial.

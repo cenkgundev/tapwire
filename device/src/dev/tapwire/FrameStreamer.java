@@ -20,6 +20,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -61,6 +62,7 @@ final class FrameStreamer {
     private static final int DEFAULT_MAX_DIM = 768;
     private static final int DEFAULT_QUALITY = 75;
     private static final int DEFAULT_FPS = 15;
+    private static final long VD_FIRST_FRAME_TIMEOUT_MS = 600L;
     private static final int VIRTUAL_DISPLAY_FLAG_PUBLIC = 1;
     private static final int VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR = 16;
 
@@ -92,6 +94,8 @@ final class FrameStreamer {
     // UiAutomation fallback resources
     private ScheduledExecutorService fallbackExec;
     private ScheduledFuture<?> periodicTask;
+
+    private volatile CountDownLatch vdFirstFrameLatch;
 
     // Reusable JPEG output buffer (guarded by encodeLock)
     private final Object encodeLock = new Object();
@@ -127,10 +131,22 @@ final class FrameStreamer {
 
             this.streaming.set(true);
 
+            CountDownLatch latch = new CountDownLatch(1);
+            this.vdFirstFrameLatch = latch;
             if (tryStartVirtualDisplayLocked(dm.width, dm.height, dm.densityDpi, targetW, targetH)) {
-                this.activeBackend = "virtual_display";
-                return new StartInfo("virtual_display", targetW, targetH, fps);
+                boolean gotFirstFrame = false;
+                try {
+                    gotFirstFrame = latch.await(VD_FIRST_FRAME_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                if (gotFirstFrame) {
+                    this.activeBackend = "virtual_display";
+                    return new StartInfo("virtual_display", targetW, targetH, fps);
+                }
+                System.err.println("FrameStreamer: VirtualDisplay produced no frame within " + VD_FIRST_FRAME_TIMEOUT_MS + "ms, falling back to UiAutomation");
             }
+            this.vdFirstFrameLatch = null;
 
             // Clean up any partial VD state before starting fallback.
             cleanupVirtualDisplayLocked();
@@ -432,6 +448,10 @@ final class FrameStreamer {
 
             if (payload != null && streaming.get()) {
                 lastPushMs.set(now);
+                CountDownLatch latch = this.vdFirstFrameLatch;
+                if (latch != null) {
+                    latch.countDown();
+                }
                 sink.onFramePayload(payload);
             }
         } catch (Throwable t) {
