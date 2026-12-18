@@ -29,6 +29,18 @@ func TestParseTreeAndFindNode(t *testing.T) {
 		t.Fatalf("expected wifi_btn, got (%+v, %v)", n, ok)
 	}
 
+	// Visible substring match must beat an invisible exact match.
+	visTree := &Tree{
+		Nodes: []Node{
+			{ID: "hidden_exact", Text: "Settings", Visible: false, Clickable: false},
+			{ID: "visible_sub", Text: "Settings Menu", Visible: true, Clickable: true, CX: 100, CY: 200},
+		},
+	}
+	n, ok = FindNode(visTree, "Settings")
+	if !ok || n.ID != "visible_sub" {
+		t.Fatalf("expected visible_sub to beat hidden_exact, got (%+v, %v)", n, ok)
+	}
+
 	// Substring match on text (case-insensitive).
 	n, ok = FindNode(tree, "INTERNET")
 	if !ok || n.ID != "title" {

@@ -87,7 +87,7 @@ func FindNode(tree *Tree, query string) (*Node, bool) {
 
 		score := matchRank * 10
 		if n.Visible {
-			score += 4
+			score += 100
 		}
 		if n.Clickable {
 			score += 2

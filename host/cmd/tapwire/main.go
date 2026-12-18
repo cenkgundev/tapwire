@@ -124,7 +124,7 @@ func reorderFlags(args []string, boolFlags map[string]bool) []string {
 			pos = append(pos, args[i+1:]...)
 			break
 		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
+		if strings.HasPrefix(a, "-") && len(a) > 1 && !isNegativeNumber(a) {
 			flags = append(flags, a)
 			name := strings.TrimLeft(a, "-")
 			if strings.Contains(name, "=") || boolFlags[name] {
@@ -139,6 +139,14 @@ func reorderFlags(args []string, boolFlags map[string]bool) []string {
 		}
 	}
 	return append(flags, pos...)
+}
+
+func isNegativeNumber(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil
 }
 
 func requireSerial(serial string) error {
@@ -179,7 +187,7 @@ func cmdUp(args []string) error {
 	}
 
 	logPath := fmt.Sprintf("/tmp/tapwire-%s.log", daemon.SanitizeSerial(*serial))
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
